@@ -505,12 +505,15 @@ export interface SsoStatusResponse {
   characterId?: number;
   characterName?: string;
   scopes?: string[];
+  hasWalletScope?: boolean;
   expiresAt?: string;
   updatedAt?: string;
   clientIdConfigured: boolean;
   redirectUri: string;
   jitaOrdersCount: number;
 }
+
+export type PurchasePriceSource = 'wallet' | 'order_history' | 'manual' | 'none';
 
 export interface CharacterOrderItem {
   orderId: number;
@@ -531,6 +534,15 @@ export interface CharacterOrderItem {
   status: 'BEST' | 'UNDERCUT' | 'OUTBID' | 'NO_MARKET';
   deltaIsk: number;
   suggestedRelistPrice: number | null;
+  purchasePrice: number | null;
+  purchasePriceSource: PurchasePriceSource;
+  autoDetectedPurchasePrice: number | null;
+  purchaseDate: string | null;
+  netProfitPerUnit: number | null;
+  totalNetProfit: number | null;
+  roiPct: number | null;
+  breakEvenPrice: number | null;
+  relistRoiPct: number | null;
 }
 
 export interface DescriptionSegment {

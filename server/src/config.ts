@@ -63,10 +63,13 @@ export const DEFAULT_EVE_SSO_CLIENT_ID =
 export const DEFAULT_EVE_SSO_REDIRECT_URI =
   process.env.EVE_SSO_REDIRECT_URI?.trim() || 'http://localhost:3001/api/auth/callback';
 
+export const EVE_WALLET_SCOPE = 'esi-wallet.read_character_wallet.v1';
+
 export const EVE_SSO_SCOPES = [
   'esi-skills.read_skills.v1',
   'esi-characters.read_standings.v1',
   'esi-markets.read_character_orders.v1',
+  EVE_WALLET_SCOPE,
 ];
 
 export const EXCLUDED_DEFAULT_GROUPS = ['Ship SKINs', 'Apparel', 'Blueprints & Reactions'];

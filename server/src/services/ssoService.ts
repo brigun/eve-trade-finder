@@ -4,6 +4,7 @@ import {
   EVE_SSO_JWKS_URL,
   EVE_SSO_SCOPES,
   EVE_SSO_TOKEN_URL,
+  EVE_WALLET_SCOPE,
   getHubById,
   matchStationToHubId,
   type HubId,
@@ -228,6 +229,9 @@ export function disconnectSso(): void {
   withTransaction(db, () => {
     db.prepare('DELETE FROM sso_sessions').run();
     db.prepare('DELETE FROM character_orders').run();
+    db.prepare('DELETE FROM character_wallet_transactions').run();
+    db.prepare('DELETE FROM character_order_history').run();
+    db.prepare('DELETE FROM character_order_cost_basis').run();
   });
 }
 
@@ -282,6 +286,8 @@ export async function syncCharacterData(): Promise<{
   factionStanding: number;
   corpStanding: number;
   jitaOrdersCount: number;
+  hasWalletScope: boolean;
+  walletTransactionsCount: number;
 }> {
   const session = getActiveSession();
   if (!session) {
@@ -315,6 +321,62 @@ export async function syncCharacterData(): Promise<{
       }>
     >(`/characters/${charId}/orders/`, { token }),
   ]);
+
+  const hasWalletScope = session.scopes.split(' ').includes(EVE_WALLET_SCOPE);
+
+  interface EsiHistoryOrder {
+    order_id: number;
+    type_id: number;
+    location_id: number;
+    is_buy_order?: boolean;
+    price: number;
+    volume_total: number;
+    volume_remain: number;
+    issued: string;
+    state?: string;
+  }
+  interface EsiWalletTx {
+    transaction_id: number;
+    type_id: number;
+    location_id: number;
+    is_buy: boolean;
+    quantity: number;
+    unit_price: number;
+    date: string;
+    journal_ref_id?: number;
+  }
+
+  const historyOrders: EsiHistoryOrder[] = [];
+  try {
+    const first = await esiFetchJson<EsiHistoryOrder[]>(
+      `/characters/${charId}/orders/history/?page=1`,
+      { token },
+    );
+    historyOrders.push(...(first.data ?? []));
+    const pages = Math.min(3, Number(first.headers.get('x-pages') ?? 1) || 1);
+    for (let p = 2; p <= pages; p++) {
+      const next = await esiFetchJson<EsiHistoryOrder[]>(
+        `/characters/${charId}/orders/history/?page=${p}`,
+        { token },
+      );
+      historyOrders.push(...(next.data ?? []));
+    }
+  } catch {
+    // order history is best-effort cost-basis data
+  }
+
+  let walletTxs: EsiWalletTx[] = [];
+  if (hasWalletScope) {
+    try {
+      const txRes = await esiFetchJson<EsiWalletTx[]>(
+        `/characters/${charId}/wallet/transactions/`,
+        { token },
+      );
+      walletTxs = txRes.data ?? [];
+    } catch {
+      // missing scope or transient ESI error must not fail the sync
+    }
+  }
 
   const accountingSkill = skillsRes.data.skills?.find((s) => s.skill_id === 16622);
   const brokerSkill = skillsRes.data.skills?.find((s) => s.skill_id === 3446);
@@ -412,6 +474,49 @@ export async function syncCharacterData(): Promise<{
         nowIso,
       );
     }
+
+    const insertTx = db.prepare(`
+      INSERT OR REPLACE INTO character_wallet_transactions (
+        transaction_id, character_id, type_id, location_id, is_buy,
+        quantity, unit_price, date, journal_ref_id, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const tx of walletTxs) {
+      insertTx.run(
+        tx.transaction_id,
+        charId,
+        tx.type_id,
+        tx.location_id,
+        tx.is_buy ? 1 : 0,
+        tx.quantity,
+        tx.unit_price,
+        tx.date,
+        tx.journal_ref_id ?? null,
+        nowIso,
+      );
+    }
+
+    const insertHist = db.prepare(`
+      INSERT OR REPLACE INTO character_order_history (
+        order_id, character_id, type_id, location_id, is_buy_order, price,
+        volume_total, volume_remain, issued, state, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const h of historyOrders) {
+      insertHist.run(
+        h.order_id,
+        charId,
+        h.type_id,
+        h.location_id,
+        h.is_buy_order ? 1 : 0,
+        h.price,
+        h.volume_total,
+        h.volume_remain,
+        h.issued,
+        h.state ?? 'unknown',
+        nowIso,
+      );
+    }
   });
 
   return {
@@ -422,5 +527,7 @@ export async function syncCharacterData(): Promise<{
     factionStanding,
     corpStanding,
     jitaOrdersCount: trackedOrders.length,
+    hasWalletScope,
+    walletTransactionsCount: walletTxs.length,
   };
 }

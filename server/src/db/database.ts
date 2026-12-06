@@ -392,6 +392,46 @@ function createSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS character_wallet_transactions (
+      transaction_id INTEGER PRIMARY KEY,
+      character_id INTEGER NOT NULL,
+      type_id INTEGER NOT NULL,
+      location_id INTEGER NOT NULL,
+      is_buy INTEGER NOT NULL,
+      quantity INTEGER NOT NULL,
+      unit_price REAL NOT NULL,
+      date TEXT NOT NULL,
+      journal_ref_id INTEGER,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_char_wallet_tx_char_type_buy_date
+      ON character_wallet_transactions(character_id, type_id, is_buy, date DESC);
+
+    CREATE TABLE IF NOT EXISTS character_order_history (
+      order_id INTEGER PRIMARY KEY,
+      character_id INTEGER NOT NULL,
+      type_id INTEGER NOT NULL,
+      location_id INTEGER NOT NULL,
+      is_buy_order INTEGER NOT NULL,
+      price REAL NOT NULL,
+      volume_total INTEGER NOT NULL,
+      volume_remain INTEGER NOT NULL,
+      issued TEXT NOT NULL,
+      state TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_char_order_hist_char_type_buy_issued
+      ON character_order_history(character_id, type_id, is_buy_order, issued DESC);
+
+    CREATE TABLE IF NOT EXISTS character_order_cost_basis (
+      order_id INTEGER PRIMARY KEY,
+      character_id INTEGER NOT NULL,
+      type_id INTEGER NOT NULL,
+      purchase_price REAL NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS neon_briefings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       created_at TEXT NOT NULL,

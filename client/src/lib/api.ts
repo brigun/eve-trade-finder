@@ -301,9 +301,19 @@ export const api = {
   getCharacterOrders(hubId: HubId | 'all' = 'all'): Promise<{
     connected: boolean;
     characterName?: string;
+    hasWalletScope?: boolean;
     orders: CharacterOrderItem[];
   }> {
     return requestJson(`/api/auth/orders?hub=${encodeURIComponent(hubId)}`);
+  },
+  updateOrderCostBasis(
+    orderId: number,
+    purchasePrice: number | null,
+  ): Promise<{ orderId: number; purchasePrice: number | null; source: string }> {
+    return requestJson(`/api/auth/orders/${orderId}/cost-basis`, {
+      method: 'PATCH',
+      body: JSON.stringify({ purchasePrice }),
+    });
   },
   getAdvisorStatus(): Promise<NeonAdvisorStatus> {
     return requestJson<NeonAdvisorStatus>('/api/advisor/status');

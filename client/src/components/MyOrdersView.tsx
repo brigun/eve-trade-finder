@@ -4,13 +4,19 @@ import {
   ExternalLink,
   LogOut,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
   characterPortraitUrl,
+  formatIskCompact,
   formatIskExact,
+  formatIskInput,
+  formatLiveNumericInput,
+  formatPct,
   formatRelativeTime,
+  parseIskShorthand,
 } from '../lib/format.ts';
 import { getHubMeta } from '../lib/hubs.ts';
 import type { CharacterOrderItem, HubId, SsoStatusResponse } from '../types/api.ts';
@@ -22,6 +28,116 @@ interface MyOrdersViewProps {
   onRefreshAuth: () => Promise<void>;
   onSelectTypeId: (typeId: number, hubId?: HubId) => void;
   onNotify: (msg: string) => void;
+}
+
+const WALLET_SCOPE = 'esi-wallet.read_character_wallet.v1';
+
+const SOURCE_TAGS: Record<string, { label: string; cls: string; title: string }> = {
+  wallet: {
+    label: 'WALLET',
+    cls: 'bg-[#46E595]/15 text-[#46E595] border-[#46E595]/35',
+    title: 'Auto-detected from wallet buy transactions',
+  },
+  order_history: {
+    label: 'HIST',
+    cls: 'bg-[#F5B94A]/15 text-[#F5B94A] border-[#F5B94A]/35',
+    title: 'Auto-detected from filled buy order history',
+  },
+  manual: {
+    label: 'MANUAL',
+    cls: 'bg-[#9B7BFF]/15 text-[#B298FF] border-[#9B7BFF]/35',
+    title: 'Manually entered purchase price',
+  },
+};
+
+function SellOrderCostInput({
+  order,
+  onChanged,
+  onNotify,
+}: {
+  order: CharacterOrderItem;
+  onChanged: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}) {
+  const [value, setValue] = useState(formatIskInput(order.purchasePrice));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setValue(formatIskInput(order.purchasePrice));
+  }, [order.purchasePrice, focused]);
+
+  const save = async (next: number | null) => {
+    try {
+      await api.updateOrderCostBasis(order.orderId, next);
+      await onChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to save purchase price');
+    }
+  };
+
+  const commit = async () => {
+    setFocused(false);
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setValue(formatIskInput(order.purchasePrice));
+      return;
+    }
+    const parsed = parseIskShorthand(trimmed);
+    if (parsed === null || !Number.isFinite(parsed) || parsed <= 0) {
+      onNotify('Purchase price must be a number greater than 0');
+      setValue(formatIskInput(order.purchasePrice));
+      return;
+    }
+    if (order.purchasePrice !== null && Math.abs(parsed - order.purchasePrice) < 0.005) {
+      setValue(formatIskInput(order.purchasePrice));
+      return;
+    }
+    await save(parsed);
+  };
+
+  const tag = SOURCE_TAGS[order.purchasePriceSource];
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <input
+        type="text"
+        inputMode="decimal"
+        value={value}
+        placeholder="Enter cost"
+        onFocus={() => setFocused(true)}
+        onChange={(e) => setValue(formatLiveNumericInput(e.target.value))}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+        }}
+        className="w-28 px-2 py-1 rounded bg-[#08090D] border border-[#262938] focus:border-[#9B7BFF] focus:outline-none font-mono-num text-xs text-right text-[#EFEAE0]"
+      />
+      <div className="flex items-center gap-1">
+        {tag && (
+          <span
+            title={tag.title}
+            className={`px-1 rounded text-[9px] font-mono-num border ${tag.cls}`}
+          >
+            {tag.label}
+          </span>
+        )}
+        {order.purchasePriceSource === 'manual' && (
+          <button
+            type="button"
+            title={
+              order.autoDetectedPurchasePrice !== null
+                ? `Reset to auto-detected ${formatIskExact(order.autoDetectedPurchasePrice)}`
+                : 'Clear manual price'
+            }
+            onClick={() => void save(null)}
+            className="text-[#9CA0B0] hover:text-[#EFEAE0] cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function MyOrdersView({
@@ -146,7 +262,7 @@ export function MyOrdersView({
                 Add scopes:{' '}
                 <code className="font-mono-num text-[#EFEAE0]">
                   esi-skills.read_skills.v1 esi-characters.read_standings.v1
-                  esi-markets.read_character_orders.v1
+                  esi-markets.read_character_orders.v1 esi-wallet.read_character_wallet.v1
                 </code>
               </li>
             </ol>
@@ -183,6 +299,12 @@ export function MyOrdersView({
                   esi-markets.read_character_orders.v1
                 </code>{' '}
                 — Active 6-hub buy/sell order tracking
+              </li>
+              <li>
+                <code className="px-1.5 py-0.5 rounded bg-[#08090D] font-mono-num text-[#B298FF]">
+                  esi-wallet.read_character_wallet.v1
+                </code>{' '}
+                — Auto-detect original purchase prices for sell-order ROI
               </li>
             </ul>
           </div>
@@ -226,6 +348,15 @@ export function MyOrdersView({
   }
 
   const undercutCount = orders.filter((o) => o.status === 'UNDERCUT' || o.status === 'OUTBID').length;
+
+  const hasWalletScope =
+    ssoStatus.hasWalletScope ?? ssoStatus.scopes?.includes(WALLET_SCOPE) ?? false;
+  const sellOrders = orders.filter((o) => !o.isBuyOrder);
+  const trackedSells = sellOrders.filter((o) => o.purchasePrice !== null && o.totalNetProfit !== null);
+  const totalNetProfit = trackedSells.reduce((s, o) => s + (o.totalNetProfit ?? 0), 0);
+  const totalCost = trackedSells.reduce((s, o) => s + (o.purchasePrice ?? 0) * o.volumeRemain, 0);
+  const weightedRoi = totalCost > 0 ? (totalNetProfit / totalCost) * 100 : null;
+  const profitColor = totalNetProfit >= 0 ? 'text-[#46E595]' : 'text-[#FF4D6D]';
 
   return (
     <div className="space-y-4">
@@ -301,6 +432,42 @@ export function MyOrdersView({
         </div>
       </div>
 
+      {!hasWalletScope && (
+        <div className="bg-[#F5B94A]/10 border border-[#F5B94A]/40 rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#EFEAE0]">
+          <span>
+            Reconnect EVE SSO to grant the wallet scope so original purchase prices can be
+            auto-detected for your sell orders (falls back to filled buy-order history meanwhile).
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleSaveClientAndConnect()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#9B7BFF] text-[#08090D] font-semibold hover:bg-[#B298FF] cursor-pointer"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Reconnect SSO</span>
+          </button>
+        </div>
+      )}
+
+      {trackedSells.length > 0 && (
+        <div className="bg-[#0F1118] border border-[#262938] rounded-md px-4 py-2.5 flex flex-wrap items-center gap-x-8 gap-y-1 text-xs font-mono-num">
+          <span className="text-[#9CA0B0]">
+            Cost tracked:{' '}
+            <span className="text-[#EFEAE0]">
+              {trackedSells.length} / {sellOrders.length} sell orders
+            </span>
+          </span>
+          <span className="text-[#9CA0B0]">
+            Est. net profit:{' '}
+            <span className={profitColor}>{formatIskCompact(totalNetProfit)}</span>
+          </span>
+          <span className="text-[#9CA0B0]">
+            Weighted ROI:{' '}
+            <span className={profitColor}>{formatPct(weightedRoi, true)}</span>
+          </span>
+        </div>
+      )}
+
       <div className="bg-[#0F1118] border border-[#262938] rounded-md overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-xs font-mono-num text-[#9CA0B0]">
@@ -320,6 +487,8 @@ export function MyOrdersView({
                   <th className="px-3 py-2.5">Side</th>
                   <th className="px-3 py-2.5">Item</th>
                   <th className="px-3 py-2.5 text-right">Your Price</th>
+                  <th className="px-3 py-2.5 text-right">Buy Cost</th>
+                  <th className="px-3 py-2.5 text-right">Est. ROI</th>
                   <th className="px-3 py-2.5 text-right">Hub Best</th>
                   <th className="px-3 py-2.5 text-center">Status</th>
                   <th className="px-3 py-2.5 text-right">Remaining</th>
@@ -367,6 +536,36 @@ export function MyOrdersView({
                       <td className="px-3 py-2 text-right font-mono-num text-[#EFEAE0]">
                         {formatIskExact(order.price)}
                       </td>
+                      <td
+                        className="px-3 py-2 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {order.isBuyOrder ? (
+                          <span className="text-[#656A7C]">—</span>
+                        ) : (
+                          <SellOrderCostInput
+                            order={order}
+                            onChanged={() => loadOrders(scope, activeHub)}
+                            onNotify={onNotify}
+                          />
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-num">
+                        {order.isBuyOrder || order.roiPct === null ? (
+                          <span className="text-[#656A7C]">—</span>
+                        ) : (
+                          <div
+                            title={`Net/unit: ${formatIskExact(order.netProfitPerUnit)} · Break-even: ${formatIskExact(order.breakEvenPrice)} ISK`}
+                          >
+                            <div className={order.roiPct >= 0 ? 'text-[#46E595]' : 'text-[#FF4D6D]'}>
+                              {formatPct(order.roiPct, true)}
+                            </div>
+                            <div className="text-[10px] text-[#9CA0B0]">
+                              {formatIskCompact(order.totalNetProfit)}
+                            </div>
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right font-mono-num text-[#9CA0B0]">
                         {formatIskExact(order.marketBestPrice)}
                       </td>
@@ -404,6 +603,15 @@ export function MyOrdersView({
                           </button>
                         ) : (
                           <span className="text-[11px] text-[#656A7C]">Leading</span>
+                        )}
+                        {order.suggestedRelistPrice !== null && order.relistRoiPct !== null && (
+                          <div
+                            className={`mt-0.5 text-[10px] font-mono-num ${
+                              order.relistRoiPct >= 0 ? 'text-[#46E595]' : 'text-[#FF4D6D]'
+                            }`}
+                          >
+                            Relist ROI {formatPct(order.relistRoiPct, true)}
+                          </div>
                         )}
                       </td>
                     </tr>
